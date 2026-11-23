@@ -24,11 +24,12 @@ interface BackupFile {
 }
 
 export default function BackupsPage() {
-  const { isAdmin, loading: authLoading } = useAuth();
+  const { canViewBackups, isSuperAdmin, loading: authLoading } = useAuth();
   const router = useRouter();
   const [backups, setBackups] = useState<BackupFile[]>([]);
   const [loading, setLoading] = useState(true);
   const [backingUp, setBackingUp] = useState(false);
+  const [showAllBackups, setShowAllBackups] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
     type: "success" | "error";
     text: string;
@@ -43,14 +44,14 @@ export default function BackupsPage() {
   }, []);
 
   useEffect(() => {
-    if (!authLoading && !isAdmin) {
+    if (!authLoading && !canViewBackups) {
       router.replace("/dashboard");
       return;
     }
-    if (!authLoading && isAdmin) {
+    if (!authLoading && canViewBackups) {
       fetchBackups();
     }
-  }, [authLoading, isAdmin, router]);
+  }, [authLoading, canViewBackups, router]);
 
   async function fetchBackups() {
     setLoading(true);
@@ -131,20 +132,23 @@ export default function BackupsPage() {
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 transition-colors shadow-sm"
             >
               <FaUndo className="w-4 h-4" />
-              Restore
+              Request Restore
             </Link>
-            <button
-              onClick={handleRunBackup}
-              disabled={backingUp}
-              className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold text-white transition-all shadow ${
-                backingUp
-                  ? "bg-blue-400 cursor-not-allowed"
-                  : "bg-blue-600 hover:bg-blue-700 active:scale-95"
-              }`}
-            >
-              <FaSyncAlt className={`w-4 h-4 ${backingUp ? "animate-spin" : ""}`} />
-              {backingUp ? "Running Backup..." : "Run Backup Now"}
-            </button>
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={handleRunBackup}
+                disabled={backingUp}
+                className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold text-white transition-all shadow ${
+                  backingUp
+                    ? "bg-blue-400 cursor-not-allowed"
+                    : "bg-blue-600 hover:bg-blue-700 active:scale-95"
+                }`}
+              >
+                <FaSyncAlt className={`w-4 h-4 ${backingUp ? "animate-spin" : ""}`} />
+                {backingUp ? "Running Backup..." : "Run Backup Now"}
+              </button>
+            )}
           </div>
         </div>
 
@@ -178,12 +182,14 @@ export default function BackupsPage() {
               <div className="px-6 py-4 border-b border-gray-200 bg-gray-50 flex items-center justify-between">
                 <h2 className="text-sm font-bold text-gray-800 flex items-center gap-2 uppercase tracking-wider">
                   <FaHistory className="text-gray-500" />
-                  Backup History (Google Drive)
+                  Backup History{!showAllBackups && backups.length > 7 ? " — Latest 7" : ""}
                 </h2>
                 <button
+                  type="button"
                   onClick={fetchBackups}
                   disabled={loading}
-                  className="text-gray-500 hover:text-blue-600 transition-colors p-1"
+                  className="text-gray-500 hover:text-blue-600 transition-colors p-1 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded"
+                  aria-label="Refresh backup list"
                   title="Refresh list"
                 >
                   <FaSyncAlt className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -214,7 +220,7 @@ export default function BackupsPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200">
-                      {backups.map((file) => (
+                      {(showAllBackups ? backups : backups.slice(0, 7)).map((file) => (
                         <tr key={file.name} className="hover:bg-gray-50 transition-colors">
                           <td className="px-6 py-4 font-mono text-xs text-gray-800">{file.name}</td>
                           <td className="px-6 py-4 text-gray-600">{formatBytes(file.size)}</td>
@@ -223,12 +229,24 @@ export default function BackupsPage() {
                       ))}
                     </tbody>
                   </table>
+                  {backups.length > 7 && (
+                    <div className="px-6 py-3 border-t border-gray-100 text-center">
+                      <button
+                        type="button"
+                        onClick={() => setShowAllBackups((v) => !v)}
+                        className="text-xs font-semibold text-blue-600 hover:text-blue-800"
+                      >
+                        {showAllBackups ? "Show latest 7 only" : `Show all ${backups.length} backups`}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </div>
 
-          {/* Sidebar Area: Cron & Setup Docs */}
+          {/* Sidebar Area: Cron & Setup Docs — super admin only */}
+          {isSuperAdmin && (
           <div className="space-y-6">
             {/* Automated Backups Setup Card */}
             <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 space-y-4">
@@ -271,6 +289,11 @@ export default function BackupsPage() {
                   <span className="block mt-1.5 text-[10px] text-yellow-600 leading-snug">
                     * Replace &quot;YOUR_BACKUP_RUN_KEY&quot; with the value of &quot;BACKUP_RUN_KEY&quot; from your server&apos;s .env file.
                   </span>
+                  <span className="block mt-1 text-[10px] text-red-500 leading-snug">
+                    * This key is a secret. Because it&apos;s sent as part of the URL, avoid pasting it into shared
+                    documents, chat, or logging tools — treat it like a password. Prefer a scheduler that supports
+                    keeping the URL private (or a custom header) if one is available to you.
+                  </span>
                 </div>
               </div>
             </div>
@@ -296,6 +319,7 @@ export default function BackupsPage() {
               </div>
             </div> */}
           </div>
+          )}
         </div>
       </div>
     </Layout>

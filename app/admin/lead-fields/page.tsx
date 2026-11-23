@@ -2,6 +2,8 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Layout from "@/components/Layout";
+import ConfirmDialog from "@/components/ConfirmDialog";
+import Toggle from "@/components/Toggle";
 import { useAuth } from "@/lib/auth";
 import {
   DEFAULT_LEAD_FIELD_SETTINGS,
@@ -12,6 +14,7 @@ import {
   fetchLeadFieldSettings,
   updateLeadFieldSettings,
   createLeadFieldSetting,
+  deleteLeadFieldSetting,
 } from "@/lib/leadFieldConfig";
 
 export default function LeadFieldsPage() {
@@ -24,6 +27,8 @@ export default function LeadFieldsPage() {
   const [newType, setNewType] = useState<LeadExtraFieldType>("text");
   const [newRequired, setNewRequired] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (!authLoading && !isAdmin) {
@@ -94,6 +99,23 @@ export default function LeadFieldsPage() {
     }
   }
 
+  async function handleDeleteField() {
+    if (!confirmDeleteKey) return;
+    const key = confirmDeleteKey;
+    setError("");
+    setDeletingKey(key);
+    try {
+      const remaining = await deleteLeadFieldSetting(key);
+      setSettings(remaining);
+      setSaved(true);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to delete custom field.");
+    } finally {
+      setDeletingKey(null);
+      setConfirmDeleteKey(null);
+    }
+  }
+
   return (
     <Layout>
       <div className="p-8">
@@ -131,44 +153,6 @@ export default function LeadFieldsPage() {
           </div>
         )}
 
-        <div className="bg-white rounded-xl border border-gray-200 p-6 mb-6">
-          <h2 className="font-semibold text-gray-800 mb-4">Add Custom Field</h2>
-          <div className="grid grid-cols-1 md:grid-cols-[1fr_160px_140px_120px] gap-3">
-            <input
-              value={newLabel}
-              onChange={(e) => setNewLabel(e.target.value)}
-              placeholder="Field name"
-              className="px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <select
-              value={newType}
-              onChange={(e) => setNewType(e.target.value as LeadExtraFieldType)}
-              className="px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="text">Text</option>
-              <option value="textarea">Textarea</option>
-              <option value="number">Number</option>  
-            </select>
-            <label className="inline-flex items-center gap-2 text-sm text-gray-700">
-              <input
-                type="checkbox"
-                checked={newRequired}
-                onChange={(e) => setNewRequired(e.target.checked)}
-                className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-              />
-              Required
-            </label>
-            <button
-              type="button"
-              onClick={handleAddField}
-              disabled={adding}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white rounded-lg text-sm font-medium transition-colors"
-            >
-              {adding ? "Adding..." : "Add Field"}
-            </button>
-          </div>
-        </div>
-
         <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
           <table className="w-full min-w-[760px] text-sm">
             <thead className="bg-gray-50 border-b border-gray-200">
@@ -177,6 +161,7 @@ export default function LeadFieldsPage() {
                 <th className="text-left px-6 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider">Type</th>
                 <th className="text-left px-6 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider">Active</th>
                 <th className="text-left px-6 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider">Requirement</th>
+                <th className="text-right px-6 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
@@ -189,15 +174,11 @@ export default function LeadFieldsPage() {
                     </td>
                     <td className="px-6 py-4 text-gray-600 capitalize">{setting.type}</td>
                     <td className="px-6 py-4">
-                      <label className="inline-flex items-center gap-2 text-gray-700">
-                        <input
-                          type="checkbox"
-                          checked={setting.active}
-                          onChange={(e) => updateField(setting.key, { active: e.target.checked })}
-                          className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                        />
-                        Active
-                      </label>
+                      <Toggle
+                        checked={setting.active}
+                        onChange={(checked) => updateField(setting.key, { active: checked })}
+                        label="Active"
+                      />
                     </td>
                     <td className="px-6 py-4">
                       <select
@@ -210,6 +191,22 @@ export default function LeadFieldsPage() {
                         <option value="required">Required</option>
                       </select>
                     </td>
+                    <td className="px-6 py-4 text-right">
+                      {setting.isCustom ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(setting.key)}
+                          disabled={deletingKey === setting.key}
+                          className="text-xs font-semibold text-red-600 hover:underline disabled:opacity-40"
+                        >
+                          {deletingKey === setting.key ? "Deleting…" : "Delete"}
+                        </button>
+                      ) : (
+                        <span className="text-xs text-gray-300" title="Built-in fields can be deactivated but not deleted">
+                          —
+                        </span>
+                      )}
+                    </td>
                   </tr>
                 );
               })}
@@ -217,6 +214,17 @@ export default function LeadFieldsPage() {
           </table>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmDeleteKey !== null}
+        title="Delete this custom field?"
+        message="This permanently removes the field definition. Existing leads keep any values already saved for it, but the field will no longer appear on the lead form."
+        confirmLabel="Delete"
+        destructive
+        busy={deletingKey !== null}
+        onConfirm={handleDeleteField}
+        onCancel={() => setConfirmDeleteKey(null)}
+      />
     </Layout>
   );
 }

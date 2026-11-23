@@ -1,8 +1,6 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import {
-  FaChartBar,
   FaCheck,
   FaChevronLeft,
   FaChevronRight,
@@ -10,6 +8,11 @@ import {
   FaPhoneSlash,
   FaSyncAlt,
   FaTimes,
+  FaTrophy,
+  FaPhone,
+  FaClock,
+  FaArrowUp,
+  FaArrowDown,
 } from "react-icons/fa";
 import Layout from "@/components/Layout";
 import { api, ApiResponse, CallReportResponse, ExecutiveSummary, CallLog } from "@/lib/api";
@@ -56,11 +59,13 @@ const MONTH_NAMES = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct"
 
 type ViewMode = "daily" | "monthly" | "logs";
 
+type PerformanceData = Pick<CallReportResponse, "summary" | "logs">;
+const reportCache = new Map<string, PerformanceData>();
+
 // ── Main Page ──────────────────────────────────────────────────────────────
 
 export default function PerformancePage() {
-  const { isAdmin, loading: authLoading } = useAuth();
-  const router = useRouter();
+  const { user, isAdmin, loading: authLoading } = useAuth();
 
   const [mode, setMode] = useState<ViewMode>("daily");
   const [selectedDate, setSelectedDate] = useState(new Date());
@@ -74,104 +79,151 @@ export default function PerformancePage() {
   const [drawerUser, setDrawerUser] = useState<ExecutiveSummary | null>(null);
   const [drawerLogs, setDrawerLogs] = useState<CallLog[]>([]);
 
-  // Redirect non-admins
-  useEffect(() => {
-    if (!authLoading && !isAdmin) router.replace("/dashboard");
-  }, [authLoading, isAdmin, router]);
+  const atLatestPeriod =
+    mode === "daily"
+      ? dateStr(selectedDate) >= dateStr(new Date())
+      : monthStr(selectedMonth) >= monthStr(new Date());
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (force = false) => {
+    if (!user) return;
+
+    const params = new URLSearchParams();
+    if (mode === "daily") params.set("date", dateStr(selectedDate));
+    if (mode === "monthly") params.set("month", monthStr(selectedMonth));
+    if (!isAdmin) params.set("user_id", String(user.id));
+    const query = params.toString();
+    const cacheKey = `${user.id}:${isAdmin}:${mode}:${query}`;
+    const cached = !force ? reportCache.get(cacheKey) : undefined;
+
+    if (cached) {
+      setSummary(cached.summary);
+      setLogs(cached.logs);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     setError("");
     try {
-      const params = new URLSearchParams();
-      if (mode === "daily") params.set("date", dateStr(selectedDate));
-      if (mode === "monthly") params.set("month", monthStr(selectedMonth));
-
       const res = await api.get<ApiResponse<CallReportResponse>>(
-        `/call-logs?${params}`
+        `/call-logs?${query}`
       );
-      setSummary(res.data.summary ?? []);
-      setLogs(res.data.logs ?? []);
+      const responseLogs = res.data.logs ?? [];
+      const responseSummary = res.data.summary ?? [];
+      const scopedLogs = isAdmin
+        ? responseLogs
+        : responseLogs.filter((log) => log.user_id === user.id || log.user?.id === user.id);
+      const scopedSummary = isAdmin
+        ? responseSummary
+        : responseSummary.filter((item) => item.user_id === user.id);
+
+      reportCache.set(cacheKey, { summary: scopedSummary, logs: scopedLogs });
+      setSummary(scopedSummary);
+      setLogs(scopedLogs);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to load data");
     } finally {
       setLoading(false);
     }
-  }, [mode, selectedDate, selectedMonth]);
+  }, [isAdmin, mode, selectedDate, selectedMonth, user]);
 
   useEffect(() => {
-    if (!authLoading && isAdmin) fetchData();
-  }, [authLoading, isAdmin, fetchData]);
+    if (!authLoading && user) fetchData();
+  }, [authLoading, user, fetchData]);
 
-  // Open drawer for a specific executive
   function openDrawer(exec: ExecutiveSummary) {
     setDrawerUser(exec);
-    setDrawerLogs(logs.filter((l) => l.user?.id === exec.user_id));
+    setDrawerLogs(report.logsByUser.get(exec.user_id) ?? []);
   }
 
-  const displayedSummary = [...summary];
-  const summarizedUserIds = new Set(summary.map((item) => item.user_id));
-  const missingSummaries = new Map<number, ExecutiveSummary>();
+  const report = useMemo(() => {
+    const displayedSummary = [...summary];
+    const summarizedUserIds = new Set(summary.map((item) => item.user_id));
+    const missingSummaries = new Map<number, ExecutiveSummary>();
+    const logsByUser = new Map<number, CallLog[]>();
+    let connectedCalls = 0;
+    let incomingCalls = 0;
 
-  for (const log of logs) {
-    if (!log.user || summarizedUserIds.has(log.user.id)) continue;
+    for (const log of logs) {
+      const userId = log.user?.id ?? log.user_id;
+      if (userId) {
+        const userLogs = logsByUser.get(userId) ?? [];
+        userLogs.push(log);
+        logsByUser.set(userId, userLogs);
+      }
+      if (log.is_connected) connectedCalls += 1;
+      if (log.direction === "incoming") incomingCalls += 1;
 
-    const item = missingSummaries.get(log.user.id) ?? {
-      user_id: log.user.id,
-      user_name: log.user.name,
-      total_seconds: 0,
-      call_count: 0,
-    };
-
-    if (log.is_connected) {
-      item.total_seconds += log.duration_seconds;
-      item.call_count += 1;
+      if (!log.user || summarizedUserIds.has(log.user.id)) continue;
+      const item = missingSummaries.get(log.user.id) ?? {
+        user_id: log.user.id,
+        user_name: log.user.name,
+        total_seconds: 0,
+        call_count: 0,
+        incoming_seconds: 0,
+        incoming_count: 0,
+        outgoing_seconds: 0,
+        outgoing_count: 0,
+      };
+      if (log.is_connected) {
+        item.total_seconds += log.duration_seconds;
+        item.call_count += 1;
+      }
+      missingSummaries.set(log.user.id, item);
     }
 
-    missingSummaries.set(log.user.id, item);
-  }
+    displayedSummary.push(...missingSummaries.values());
+    const totalSeconds = displayedSummary.reduce((total, item) => total + item.total_seconds, 0);
+    const maxSeconds = Math.max(...displayedSummary.map((item) => item.total_seconds), 1);
 
-  displayedSummary.push(...missingSummaries.values());
-
-  const maxSeconds = displayedSummary.length > 0
-    ? Math.max(...displayedSummary.map((s) => s.total_seconds), 1)
-    : 1;
-
-  const sorted = [...displayedSummary].sort((a, b) => b.total_seconds - a.total_seconds);
-
-  // Total stats across all executives
-  const totalCalls = logs.length;
-  const connectedCalls = logs.filter((l) => l.is_connected).length;
-  const totalSeconds = summary.reduce((a, b) => a + b.total_seconds, 0);
+    return {
+      displayedSummary,
+      logsByUser,
+      maxSeconds,
+      sorted: [...displayedSummary].sort((a, b) => b.total_seconds - a.total_seconds),
+      totalCalls: logs.length,
+      connectedCalls,
+      incomingCalls,
+      outgoingCalls: logs.length - incomingCalls,
+      totalSeconds,
+    };
+  }, [logs, summary]);
 
   return (
     <Layout>
-      <div className="p-4 sm:p-6 lg:p-8">
+      <div className="p-4 sm:p-6 lg:p-8 bg-background min-h-screen">
 
         {/* ── Header ── */}
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between mb-6">
-          <div>
-            <h1 className="text-2xl font-bold text-gray-900">Executive Performance</h1>
-            <p className="text-sm text-gray-500 mt-0.5">Call tracking & activity report</p>
+        <div className="mb-6 overflow-hidden rounded-2xl bg-gradient-to-br from-[#005f5c] via-[#006A68] to-[#0b8581] px-5 py-6 text-white shadow-lg shadow-teal-950/15 sm:px-7">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="mb-1 text-xs font-semibold uppercase tracking-[0.2em] text-teal-100">Call Analytics</p>
+              <h1 className="text-2xl font-bold tracking-tight">
+                {isAdmin ? "Executive Performance" : "My Call Performance"}
+              </h1>
+              <p className="text-sm text-teal-100 mt-1 font-medium">
+                {isAdmin ? "Comprehensive call tracking & team analytics" : "Your personal call performance dashboard"}
+              </p>
+            </div>
+            <button
+              onClick={() => fetchData(true)}
+              className="flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl border border-white/25 bg-white/10 text-white backdrop-blur hover:bg-white/20 transition-all duration-200 w-fit"
+            >
+              <FaSyncAlt className="w-3.5 h-3.5" /> Refresh
+            </button>
           </div>
-          <button
-            onClick={fetchData}
-            className="flex items-center gap-2 px-4 py-2 text-sm border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors"
-          >
-            <FaSyncAlt className="w-3.5 h-3.5" /> Refresh
-          </button>
         </div>
 
         {/* ── Tab bar ── */}
-        <div className="flex gap-2 mb-6 overflow-x-auto pb-1">
+        <div className="flex gap-1 mb-6 bg-input/50 border border-border/50 rounded-xl p-1 w-full sm:w-fit shadow-sm">
           {(["daily", "monthly", "logs"] as ViewMode[]).map((m) => (
             <button
               key={m}
               onClick={() => setMode(m)}
-              className={`flex-shrink-0 px-5 py-2 rounded-full text-sm font-medium transition-colors ${
+              className={`flex-1 sm:flex-none px-6 py-2 rounded-lg text-sm font-semibold transition-all duration-200 ${
                 mode === m
-                  ? "bg-[#006A68] text-white"
-                  : "bg-white border border-gray-200 text-gray-600 hover:bg-gray-50"
+                  ? "bg-primary text-primary-foreground shadow-sm"
+                  : "text-foreground/60 hover:text-foreground hover:bg-card"
               }`}
             >
               {m === "daily" ? "Daily" : m === "monthly" ? "Monthly" : "All Logs"}
@@ -181,8 +233,9 @@ export default function PerformancePage() {
 
         {/* ── Date navigator (daily / monthly) ── */}
         {mode !== "logs" && (
-          <div className="flex items-center justify-between gap-4 mb-6 bg-white border border-gray-200 rounded-xl px-4 sm:px-6 py-3 w-full sm:w-fit">
+          <div className="flex items-center gap-4 mb-6 bg-input/50 border border-border/50 rounded-xl px-5 py-3 w-full sm:w-fit shadow-sm">
             <button
+              type="button"
               onClick={() => {
                 if (mode === "daily") {
                   const d = new Date(selectedDate);
@@ -196,16 +249,19 @@ export default function PerformancePage() {
                   ));
                 }
               }}
-              className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 text-gray-600 text-lg"
+              aria-label={mode === "daily" ? "Previous day" : "Previous month"}
+              title={mode === "daily" ? "Previous day" : "Previous month"}
+              className="w-9 h-9 flex items-center justify-center rounded-lg hover:bg-card text-foreground/60 hover:text-primary transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
               <FaChevronLeft className="w-3.5 h-3.5" />
             </button>
-            <span className="font-semibold text-[#006A68] min-w-[130px] text-center">
+            <span className="font-bold text-base text-primary min-w-[150px] text-center">
               {mode === "daily"
                 ? selectedDate.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
                 : `${MONTH_NAMES[selectedMonth.getMonth()]} ${selectedMonth.getFullYear()}`}
             </span>
             <button
+              type="button"
               onClick={() => {
                 if (mode === "daily") {
                   const d = new Date(selectedDate);
@@ -220,7 +276,10 @@ export default function PerformancePage() {
                   if (d <= startOfMonth(new Date())) setSelectedMonth(d);
                 }
               }}
-              className="w-8 h-8 flex items-center justify-center rounded-full hover:bg-gray-100 text-gray-600 text-lg"
+              disabled={atLatestPeriod}
+              aria-label={mode === "daily" ? "Next day" : "Next month"}
+              title={mode === "daily" ? "Next day" : "Next month"}
+              className="w-9 h-9 flex items-center justify-center rounded-lg hover:bg-card text-foreground/60 hover:text-primary transition-all duration-200 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-foreground/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
               <FaChevronRight className="w-3.5 h-3.5" />
             </button>
@@ -229,16 +288,16 @@ export default function PerformancePage() {
 
         {/* ── Error ── */}
         {error && (
-          <div className="mb-6 bg-red-50 border border-red-200 text-red-700 rounded-lg px-4 py-3 text-sm">
+          <div className="mb-6 bg-red-500/10 border border-red-500/20 text-red-500 rounded-xl px-5 py-4 text-sm font-medium">
             {error}
           </div>
         )}
 
         {/* ── Loading ── */}
         {loading ? (
-          <div className="flex items-center justify-center py-24 gap-2 text-gray-400">
-            <div className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
-            Loading…
+          <div className="flex flex-col items-center justify-center py-32 gap-3">
+            <div className="w-6 h-6 border-2 border-border border-t-primary rounded-full animate-spin" />
+            <p className="text-foreground/50 font-medium">Loading your performance data…</p>
           </div>
         ) : mode === "logs" ? (
           // ── All Logs view ──
@@ -246,41 +305,58 @@ export default function PerformancePage() {
         ) : (
           <>
             {/* ── Summary stat chips ── */}
-            {displayedSummary.length > 0 && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+            {report.displayedSummary.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
                 <StatChip
                   label="Total Talk Time"
-                  value={formatSeconds(totalSeconds)}
-                  color="text-[#006A68]"
-                  bg="bg-blue-50"
+                  value={formatSeconds(report.totalSeconds)}
+                  icon={<FaClock className="w-4 h-4" />}
+                  color="text-primary"
+                  accent="bg-primary/10 border-primary/20"
                 />
                 <StatChip
                   label="Total Calls"
-                  value={String(totalCalls)}
-                  color="text-purple-700"
-                  bg="bg-purple-50"
+                  value={String(report.totalCalls)}
+                  icon={<FaPhone className="w-4 h-4" />}
+                  color="text-primary"
+                  accent="bg-primary/10 border-primary/20"
                 />
                 <StatChip
                   label="Connected"
-                  value={`${connectedCalls} / ${totalCalls}`}
-                  color="text-green-700"
-                  bg="bg-green-50"
+                  value={`${report.connectedCalls} / ${report.totalCalls}`}
+                  icon={<FaCheck className="w-4 h-4" />}
+                  color="text-primary"
+                  accent="bg-primary/10 border-primary/20"
+                />
+                <StatChip
+                  label="Incoming Calls"
+                  value={String(report.incomingCalls)}
+                  icon={<FaArrowDown className="w-4 h-4" />}
+                  color="text-primary"
+                  accent="bg-primary/10 border-primary/20"
+                />
+                <StatChip
+                  label="Outgoing Calls"
+                  value={String(report.outgoingCalls)}
+                  icon={<FaArrowUp className="w-4 h-4" />}
+                  color="text-primary"
+                  accent="bg-primary/10 border-primary/20"
                 />
               </div>
             )}
 
             {/* ── Executive leaderboard ── */}
-            {sorted.length === 0 ? (
+            {report.sorted.length === 0 ? (
               <EmptyState />
             ) : (
-              <div className="space-y-4">
-                {sorted.map((exec, i) => (
+              <div className="space-y-3">
+                {report.sorted.map((exec, i) => (
                   <ExecutiveCard
                     key={exec.user_id}
                     exec={exec}
                     rank={i + 1}
-                    maxSeconds={maxSeconds}
-                    logs={logs}
+                    maxSeconds={report.maxSeconds}
+                    logs={report.logsByUser.get(exec.user_id) ?? []}
                     onClick={() => openDrawer(exec)}
                   />
                 ))}
@@ -304,12 +380,21 @@ export default function PerformancePage() {
 
 // ── Stat chip ──────────────────────────────────────────────────────────────
 
-function StatChip({ label, value, color, bg }: {
-  label: string; value: string; color: string; bg: string;
+function StatChip({ label, value, icon, color, accent }: {
+  label: string;
+  value: string;
+  icon: React.ReactNode;
+  color: string;
+  accent: string;
 }) {
   return (
-    <div className={`${bg} rounded-xl p-4 border border-white`}>
-      <p className="text-xs text-gray-500 mb-1">{label}</p>
+    <div className="bg-card border border-border/50 rounded-2xl p-5 flex flex-col gap-3 shadow-sm hover:shadow-md hover:border-primary/50 transition-all duration-300 group">
+      <div className="flex items-center justify-between">
+        <p className="text-xs font-bold uppercase tracking-wider text-foreground/70 group-hover:text-primary transition-colors">{label}</p>
+        <div className={`w-8 h-8 rounded-lg border flex items-center justify-center ${accent} ${color}`}>
+          {icon}
+        </div>
+      </div>
       <p className={`text-2xl font-bold ${color}`}>{value}</p>
     </div>
   );
@@ -327,68 +412,74 @@ function ExecutiveCard({
   onClick: () => void;
 }) {
   const pct = maxSeconds > 0 ? (exec.total_seconds / maxSeconds) * 100 : 0;
-  const userLogs = logs.filter((l) => l.user?.id === exec.user_id);
-  const connected = userLogs.filter((l) => l.is_connected).length;
-  const notConnected = userLogs.length - connected;
+  const connected = logs.filter((l) => l.is_connected).length;
+  const notConnected = logs.length - connected;
 
-  const rankColors = [
-    "bg-yellow-100 text-yellow-700 border-yellow-200",
-    "bg-gray-100 text-gray-600 border-gray-200",
-    "bg-orange-100 text-orange-600 border-orange-200",
-  ];
-  const barColors = ["bg-yellow-400", "bg-blue-500", "bg-green-500"];
-  const rankStyle = rankColors[rank - 1] ?? "bg-blue-50 text-blue-600 border-blue-100";
-  const barColor = barColors[rank - 1] ?? "bg-blue-400";
+  const rankBadge = rank === 1
+    ? "bg-primary/20 text-primary border-primary/30"
+    : rank === 2
+    ? "bg-primary/10 text-primary/80 border-primary/20"
+    : rank === 3
+    ? "bg-primary/5 text-primary/60 border-primary/10"
+    : "bg-transparent text-foreground/40 border-border/50";
+
+  const barColor = rank === 1
+    ? "bg-primary"
+    : rank === 2
+    ? "bg-primary/80"
+    : rank === 3
+    ? "bg-primary/60"
+    : "bg-primary/40";
 
   return (
     <button
       type="button"
       onClick={onClick}
-      className="w-full text-left bg-white rounded-xl border border-gray-200 p-5 hover:shadow-md hover:-translate-y-0.5 transition-all"
+      className="w-full text-left bg-card border border-border/50 rounded-2xl p-5 hover:border-primary/40 hover:shadow-lg hover:shadow-primary/5 transition-all duration-300 group"
     >
       <div className="flex flex-wrap sm:flex-nowrap items-center gap-4">
         {/* Rank badge */}
-        <div className={`w-10 h-10 rounded-full border flex items-center justify-center font-bold text-sm flex-shrink-0 ${rankStyle}`}>
-          #{rank}
+        <div className={`w-10 h-10 rounded-full border-2 flex items-center justify-center font-bold text-xs flex-shrink-0 ${rankBadge}`}>
+          {rank === 1 ? <FaTrophy className="w-4 h-4" /> : `#${rank}`}
         </div>
 
         {/* Avatar */}
-        <div className="w-10 h-10 rounded-full bg-[#006A68] flex items-center justify-center text-white font-bold text-sm flex-shrink-0">
+        <div className="w-10 h-10 rounded-full bg-primary flex items-center justify-center text-primary-foreground font-bold text-sm flex-shrink-0">
           {exec.user_name[0]?.toUpperCase()}
         </div>
 
         {/* Name + call count */}
         <div className="flex-1 min-w-0">
-          <p className="font-semibold text-gray-900 truncate">{exec.user_name}</p>
-          <p className="text-xs text-gray-500">{exec.call_count} connected call{exec.call_count !== 1 ? "s" : ""}</p>
+          <p className="font-bold text-foreground group-hover:text-primary transition-colors truncate">{exec.user_name}</p>
+          <p className="text-xs text-foreground/70 font-medium mt-0.5">{exec.call_count} connected call{exec.call_count !== 1 ? "s" : ""}</p>
         </div>
 
         {/* Talk time */}
-        <div className="text-left sm:text-right flex-shrink-0 ml-14 sm:ml-0">
-          <p className="font-bold text-[#006A68] text-lg">{formatSeconds(exec.total_seconds)}</p>
-          <p className="text-xs text-gray-400">talk time</p>
+        <div className="text-right flex-shrink-0 ml-14 sm:ml-0">
+          <p className="font-bold text-primary text-lg">{formatSeconds(exec.total_seconds)}</p>
+          <p className="text-xs text-foreground/70 font-medium">talk time</p>
         </div>
       </div>
 
       {/* Progress bar */}
-      <div className="mt-4 h-2 bg-gray-100 rounded-full overflow-hidden">
+      <div className="mt-4 h-2 bg-input rounded-full overflow-hidden">
         <div
-          className={`h-full rounded-full transition-all ${barColor}`}
+          className={`h-full rounded-full transition-all duration-500 ${barColor}`}
           style={{ width: `${pct}%` }}
         />
       </div>
 
       {/* Connected / Not connected pills */}
-      <div className="flex flex-wrap gap-3 mt-3">
-        <span className="flex items-center gap-1.5 text-xs text-green-700 bg-green-50 px-2.5 py-1 rounded-full">
-          <span className="w-1.5 h-1.5 rounded-full bg-green-500 inline-block" />
+      <div className="flex flex-wrap gap-2 mt-4 items-center">
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary bg-primary/10 border border-primary/20 px-3 py-1 rounded-full">
+          <span className="w-1.5 h-1.5 rounded-full bg-primary inline-block" />
           {connected} connected
         </span>
-        <span className="flex items-center gap-1.5 text-xs text-red-600 bg-red-50 px-2.5 py-1 rounded-full">
-          <span className="w-1.5 h-1.5 rounded-full bg-red-400 inline-block" />
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground/60 bg-input/50 border border-border/50 px-3 py-1 rounded-full">
+          <span className="w-1.5 h-1.5 rounded-full bg-foreground/40 inline-block" />
           {notConnected} not connected
         </span>
-        <span className="sm:ml-auto inline-flex items-center gap-1 text-xs text-gray-400">
+        <span className="sm:ml-auto inline-flex items-center gap-1 text-xs text-foreground/70 font-medium group-hover:text-primary transition-colors">
           Click for details <FaChevronRight className="w-2.5 h-2.5" />
         </span>
       </div>
@@ -399,43 +490,59 @@ function ExecutiveCard({
 // ── All Logs view ──────────────────────────────────────────────────────────
 
 function AllLogsView({ logs }: { logs: CallLog[] }) {
+  const rowsPerPage = 50;
+  const [page, setPage] = useState(1);
+  const pageCount = Math.max(1, Math.ceil(logs.length / rowsPerPage));
+  const currentPage = Math.min(page, pageCount);
+  const visibleLogs = logs.slice((currentPage - 1) * rowsPerPage, currentPage * rowsPerPage);
+
   if (logs.length === 0) return <EmptyState />;
 
   return (
-    <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
+    <div className="bg-card border border-border rounded-2xl overflow-x-auto shadow-sm">
       <table className="w-full min-w-[760px] text-sm">
-        <thead className="bg-gray-50 border-b border-gray-200">
+        <thead className="border-b border-border bg-input">
           <tr>
-            <th className="text-left px-6 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider">Executive</th>
-            <th className="text-left px-6 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider">Lead</th>
-            <th className="text-left px-6 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider">Date & Time</th>
-            <th className="text-left px-6 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider">Duration</th>
-            <th className="text-left px-6 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider">Status</th>
+            <th className="text-left px-6 py-4 text-xs font-bold text-foreground/40 uppercase tracking-wider">Executive</th>
+            <th className="text-left px-6 py-4 text-xs font-bold text-foreground/40 uppercase tracking-wider">Lead</th>
+            <th className="text-left px-6 py-4 text-xs font-bold text-foreground/40 uppercase tracking-wider">Date & Time</th>
+            <th className="text-left px-6 py-4 text-xs font-bold text-foreground/40 uppercase tracking-wider">Direction</th>
+            <th className="text-left px-6 py-4 text-xs font-bold text-foreground/40 uppercase tracking-wider">Duration</th>
+            <th className="text-left px-6 py-4 text-xs font-bold text-foreground/40 uppercase tracking-wider">Status</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-gray-100">
-          {logs.map((log) => (
-            <tr key={log.id} className="hover:bg-gray-50">
+        <tbody className="divide-y divide-border">
+          {visibleLogs.map((log) => (
+            <tr key={log.id} className="hover:bg-input/50 transition-colors duration-150">
               <td className="px-6 py-3">
                 <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-full bg-[#006A68] flex items-center justify-center text-white text-xs font-bold">
+                  <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center text-primary-foreground text-xs font-bold">
                     {log.user?.name?.[0]?.toUpperCase() ?? "?"}
                   </div>
-                  <span className="font-medium text-gray-800">{log.user?.name ?? "—"}</span>
+                  <span className="font-medium text-foreground">{log.user?.name ?? "—"}</span>
                 </div>
               </td>
-              <td className="px-6 py-3 text-gray-600">{log.lead?.name ?? "—"}</td>
-              <td className="px-6 py-3 text-gray-500 text-xs">{formatDate(log.called_at)}</td>
-              <td className="px-6 py-3 text-gray-700 font-medium">
+              <td className="px-6 py-3 text-foreground/60">{log.lead?.name ?? "—"}</td>
+              <td className="px-6 py-3 text-foreground/40 text-xs">{formatDate(log.called_at)}</td>
+              <td className="px-6 py-3">
+                <span className={`inline-flex text-xs font-semibold px-2.5 py-1 rounded-full border ${
+                  log.direction === "incoming"
+                    ? "bg-primary/20 text-primary border-primary/30"
+                    : "bg-foreground/10 text-foreground/70 border-border"
+                }`}>
+                  {log.direction === "incoming" ? "Incoming" : "Outgoing"}
+                </span>
+              </td>
+              <td className="px-6 py-3 text-foreground font-medium">
                 {log.is_connected ? formatSeconds(log.duration_seconds) : "—"}
               </td>
               <td className="px-6 py-3">
                 {log.is_connected ? (
-                  <span className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-full bg-green-100 text-green-700">
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-primary/10 text-primary border border-primary/20">
                     <FaCheck className="w-2.5 h-2.5" /> Connected
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-full bg-red-100 text-red-600">
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-input/50 text-foreground/50 border border-border/50">
                     <FaTimes className="w-2.5 h-2.5" /> Not Connected
                   </span>
                 )}
@@ -444,6 +551,31 @@ function AllLogsView({ logs }: { logs: CallLog[] }) {
           ))}
         </tbody>
       </table>
+      {pageCount > 1 && (
+        <div className="flex items-center justify-between gap-3 border-t border-border px-6 py-4 text-sm">
+          <span className="text-foreground/50 font-medium">
+            Showing {(currentPage - 1) * rowsPerPage + 1}–{Math.min(currentPage * rowsPerPage, logs.length)} of {logs.length}
+          </span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setPage((v) => Math.max(1, v - 1))}
+              disabled={currentPage === 1}
+              className="rounded-lg border border-border bg-input px-4 py-2 text-xs font-semibold text-foreground/70 hover:border-primary hover:text-primary transition-all disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage((v) => Math.min(pageCount, v + 1))}
+              disabled={currentPage === pageCount}
+              className="rounded-lg border border-border bg-input px-4 py-2 text-xs font-semibold text-foreground/70 hover:border-primary hover:text-primary transition-all disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -458,64 +590,85 @@ function ExecutiveDrawer({
   onClose: () => void;
 }) {
   const connected = logs.filter((l) => l.is_connected);
-  const notConnected = logs.filter((l) => !l.is_connected);
   const connectionRate = logs.length > 0
     ? Math.round((connected.length / logs.length) * 100)
     : 0;
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
+    closeButtonRef.current?.focus();
+
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      previouslyFocusedRef.current?.focus();
+    };
+  }, [onClose]);
 
   return (
     <>
       {/* Backdrop */}
-      <div
-        className="fixed inset-0 bg-black/30 z-40"
-        onClick={onClose}
-      />
+      <div className="fixed inset-0 bg-black/50 z-40" onClick={onClose} />
 
       {/* Drawer panel */}
-      <div className="fixed right-0 top-0 h-full w-full sm:max-w-md bg-white shadow-2xl z-50 flex flex-col">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="executive-drawer-title"
+        className="fixed right-0 top-0 h-full w-full sm:max-w-md bg-card border-l border-border shadow-2xl z-50 flex flex-col"
+      >
 
         {/* Drawer header */}
-        <div className="flex items-center gap-4 px-6 py-5 border-b border-gray-100 bg-[#006A68]">
-          <div className="w-12 h-12 rounded-full bg-white/20 flex items-center justify-center text-white font-bold text-lg">
+        <div className="flex items-center gap-4 px-6 py-5 bg-gradient-to-r from-[#005f5c] to-[#0b8581]">
+          <div className="w-12 h-12 rounded-full bg-white/20 flex items-center justify-center text-white font-bold text-lg border border-white/25">
             {exec.user_name[0]?.toUpperCase()}
           </div>
           <div className="flex-1">
-            <p className="font-bold text-white text-lg">{exec.user_name}</p>
-            <p className="text-blue-200 text-sm">Performance Details</p>
+            <p id="executive-drawer-title" className="font-bold text-white text-base">{exec.user_name}</p>
+            <p className="text-teal-100 text-xs font-medium">Performance Details</p>
           </div>
           <button
+            type="button"
+            ref={closeButtonRef}
             onClick={onClose}
-            className="w-8 h-8 flex items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors"
+            aria-label="Close panel"
+            title="Close"
+            className="w-8 h-8 flex items-center justify-center rounded-full bg-white/15 hover:bg-white/25 text-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
           >
             <FaTimes className="w-3.5 h-3.5" />
           </button>
         </div>
 
         {/* Stats row */}
-        <div className="grid grid-cols-1 min-[380px]:grid-cols-3 gap-3 p-4 border-b border-gray-100">
-          <div className="bg-blue-50 rounded-lg p-3 text-center">
-            <p className="text-lg font-bold text-[#006A68]">{formatSeconds(exec.total_seconds)}</p>
-            <p className="text-xs text-gray-500">Talk Time</p>
+        <div className="grid grid-cols-3 gap-3 p-4 border-b border-border">
+          <div className="bg-input border border-border rounded-xl p-3 text-center">
+            <p className="text-base font-bold text-primary">{formatSeconds(exec.total_seconds)}</p>
+            <p className="text-xs text-foreground/70 font-semibold mt-1">Talk Time</p>
           </div>
-          <div className="bg-green-50 rounded-lg p-3 text-center">
-            <p className="text-lg font-bold text-green-700">{connected.length}</p>
-            <p className="text-xs text-gray-500">Connected</p>
+          <div className="bg-input border border-border rounded-xl p-3 text-center">
+            <p className="text-base font-bold text-primary">{connected.length}</p>
+            <p className="text-xs text-foreground/70 font-semibold mt-1">Connected</p>
           </div>
-          <div className="bg-purple-50 rounded-lg p-3 text-center">
-            <p className="text-lg font-bold text-purple-700">{connectionRate}%</p>
-            <p className="text-xs text-gray-500">Connect Rate</p>
+          <div className="bg-input border border-border rounded-xl p-3 text-center">
+            <p className="text-base font-bold text-primary">{connectionRate}%</p>
+            <p className="text-xs text-foreground/70 font-semibold mt-1">Rate</p>
           </div>
         </div>
 
         {/* Connection rate bar */}
-        <div className="px-4 py-3 border-b border-gray-100">
-          <div className="flex justify-between text-xs text-gray-500 mb-1.5">
-            <span>Connection rate</span>
-            <span>{connected.length} of {logs.length} calls</span>
+        <div className="px-5 py-4 border-b border-border">
+          <div className="flex justify-between text-xs text-foreground/50 font-semibold mb-2.5">
+            <span>Connection Rate</span>
+            <span className="text-primary">{connected.length} of {logs.length} calls</span>
           </div>
-          <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
+          <div className="h-2 bg-input rounded-full overflow-hidden">
             <div
-              className="h-full bg-green-500 rounded-full"
+              className="h-full bg-gradient-to-r from-primary/50 to-primary rounded-full transition-all duration-500"
               style={{ width: `${connectionRate}%` }}
             />
           </div>
@@ -524,36 +677,39 @@ function ExecutiveDrawer({
         {/* Call log list */}
         <div className="flex-1 overflow-y-auto">
           {logs.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full text-gray-400">
-              <FaPhoneAlt className="w-10 h-10 mb-3" />
-              <p>No calls in this period</p>
+            <div className="flex flex-col items-center justify-center h-full text-foreground/30">
+              <div className="text-5xl mb-3 opacity-30">📞</div>
+              <p className="font-medium">No calls in this period</p>
             </div>
           ) : (
-            <div className="divide-y divide-gray-50">
+            <div className="divide-y divide-border">
               {logs.map((log) => (
-                <div key={log.id} className="flex items-center gap-3 px-4 py-3">
-                  <div className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${
-                    log.is_connected ? "bg-green-100" : "bg-red-100"
+                <div key={log.id} className="flex items-center gap-3 px-5 py-4 hover:bg-input/50 transition-colors duration-150">
+                  <div className={`w-9 h-9 rounded-full flex items-center justify-center flex-shrink-0 border ${
+                    log.is_connected
+                      ? "bg-primary/10 text-primary border-primary/20"
+                      : "bg-foreground/10 text-foreground/50 border-border/50"
                   }`}>
                     {log.is_connected ? (
-                      <FaPhoneAlt className="w-3.5 h-3.5 text-green-700" />
+                      <FaPhoneAlt className="w-3.5 h-3.5" />
                     ) : (
-                      <FaPhoneSlash className="w-3.5 h-3.5 text-red-600" />
+                      <FaPhoneSlash className="w-3.5 h-3.5" />
                     )}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium text-gray-800 truncate">
+                    <p className="text-sm font-semibold text-foreground truncate">
                       {log.lead?.name ?? "Unknown Lead"}
                     </p>
-                    <p className="text-xs text-gray-400">{formatDate(log.called_at)}</p>
+                    <p className="text-xs text-foreground/70">{formatDate(log.called_at)}</p>
+                    <p className="text-xs text-foreground/70 capitalize font-medium">{log.direction ?? "outgoing"}</p>
                   </div>
                   <div className="text-right flex-shrink-0">
                     {log.is_connected ? (
-                      <span className="text-sm font-semibold text-green-700">
+                      <span className="text-sm font-bold text-primary">
                         {formatSeconds(log.duration_seconds)}
                       </span>
                     ) : (
-                      <span className="text-xs font-medium text-red-500 bg-red-50 px-2 py-0.5 rounded-full">
+                      <span className="text-xs font-semibold text-foreground/50 bg-input/50 border border-border/50 px-2.5 py-1 rounded-lg">
                         Not Connected
                       </span>
                     )}
@@ -572,10 +728,10 @@ function ExecutiveDrawer({
 
 function EmptyState() {
   return (
-    <div className="flex flex-col items-center justify-center py-24 text-gray-400">
-      <FaChartBar className="w-12 h-12 mb-4" />
-      <p className="font-medium text-gray-500">No calls recorded for this period</p>
-      <p className="text-sm mt-1">Try selecting a different date or month</p>
+    <div className="flex flex-col items-center justify-center py-32 text-foreground/30">
+      <div className="text-6xl mb-4 opacity-20">📊</div>
+      <p className="font-bold text-foreground/50 text-lg">No calls recorded for this period</p>
+      <p className="text-sm text-foreground/30 mt-2">Try selecting a different date or month</p>
     </div>
   );
 }

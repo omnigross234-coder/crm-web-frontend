@@ -39,3 +39,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# stray backend artifacts (this is a frontend repo — no Laravel files belong here)
+laravel.log
+services.php
+backend-upload/
+backend-check.php

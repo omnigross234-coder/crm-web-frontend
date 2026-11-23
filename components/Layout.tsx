@@ -7,12 +7,16 @@ import {
   FaBuilding,
   FaChartLine,
   FaChartPie,
+  FaCommentAlt,
+  FaCreditCard,
+  FaFileImport,
   FaHistory,
   FaListAlt,
   FaShieldAlt,
   FaUsers,
   FaUserShield,
   FaCloudDownloadAlt,
+  FaFacebook,
   FaSun,
   FaMoon,
   FaSignOutAlt
@@ -32,6 +36,7 @@ const navItems: { href: string; label: string; icon: IconType }[] = [
 const clientAdminItems: { href: string; label: string; icon: IconType }[] = [
   { href: "/admin/users",       label: "Users",       icon: FaShieldAlt },
   { href: "/admin/lead-fields",  label: "Lead Fields", icon: FaListAlt },
+  { href: "/admin/sms-settings", label: "SMS Settings", icon: FaCommentAlt },
 ];
 
 const platformItems: { href: string; label: string; icon: IconType }[] = [
@@ -44,6 +49,7 @@ const platformItems: { href: string; label: string; icon: IconType }[] = [
 // canViewBackups. Appending here instead of to platformItems keeps that
 // slice(1) usage (Backups only) from also picking up Audit Log.
 const superAdminOnlyItems: { href: string; label: string; icon: IconType }[] = [
+  { href: "/admin/billing", label: "Billing", icon: FaCreditCard },
   // Phase 6: distinct from the client-admin-only "/admin/users" (tenant-
   // scoped, in clientAdminItems above) — this is the cross-tenant Super
   // Admin console, deliberately a different route so the existing
@@ -54,7 +60,14 @@ const superAdminOnlyItems: { href: string; label: string; icon: IconType }[] = [
   // /admin/security-center/* backend routes (Phase 1) — never exposed to
   // client_admin/admin/sales/etc., same as every other item in this array.
   { href: "/admin/security", label: "Security", icon: FaUserShield },
+  // Meta Phase 9: platform Meta health/recovery (backend: super_admin + website session).
+  { href: "/admin/meta", label: "Meta Lead Ads", icon: FaFacebook },
 ];
+
+// Meta Phase 9: exactly role client_admin (the backend's Meta routes exclude
+// the legacy "admin" role and sales), so not part of clientAdminItems,
+// which isClientAdmin also shows to "admin". UX only; the backend enforces.
+const metaClientAdminItem = { href: "/meta", label: "Meta Lead Ads", icon: FaFacebook };
 
 export default function Layout({ children }: { children: ReactNode }) {
   const { user, loading, logout, isClientAdmin, isSuperAdmin, canViewBackups, canImportLeads } = useAuth();
@@ -151,12 +164,26 @@ export default function Layout({ children }: { children: ReactNode }) {
               );
             })}
 
+            {canImportLeads && (
+              <Link
+                href="/leads/import"
+                className={`flex flex-shrink-0 md:flex-shrink items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all ${
+                  pathname.startsWith("/leads/import")
+                    ? "bg-primary/15 text-primary shadow-xs font-semibold border border-primary/30"
+                    : "text-muted-text hover:bg-input/60 hover:text-foreground"
+                }`}
+              >
+                <FaFileImport className={`w-4 h-4 flex-shrink-0 transition-colors ${pathname.startsWith("/leads/import") ? "text-primary" : "text-muted-text"}`} />
+                Import Leads
+              </Link>
+            )}
+
             {isClientAdmin && (
               <>
                 <div className="pt-4 pb-1 px-3 text-[11px] font-bold text-muted-text/70 uppercase tracking-wider">
                   Admin
                 </div>
-                {[...clientAdminItems, ...(canViewBackups ? platformItems.slice(1) : [])].map((item) => {
+                {[...clientAdminItems, ...(user.role === "client_admin" ? [metaClientAdminItem] : []), ...(canViewBackups ? platformItems.slice(1) : [])].map((item) => {
                   const Icon = item.icon;
                   const isActive = pathname.startsWith(item.href);
                   return (

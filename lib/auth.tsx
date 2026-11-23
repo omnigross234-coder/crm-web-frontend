@@ -37,9 +37,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const router = useRouter();
-  const isSuperAdmin = (user?.role as string | undefined) === "super_admin";
-  const isClientAdmin = (user?.role as string | undefined) === "client_admin" || user?.role === "admin";
-  const canImportLeads = (user?.role as string | undefined) === "client_admin" || isSuperAdmin;
+  const isSuperAdmin = user?.role === "super_admin";
+  const isClientAdmin = user?.role === "client_admin" || user?.role === "admin";
+  const canImportLeads = user?.role === "client_admin" || isSuperAdmin;
 
   useEffect(() => {
     const saved = localStorage.getItem("crm_token");
@@ -60,7 +60,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = async (email: string, password: string) => {
     const res = await api.post<ApiResponse<{ user: User; token: string; role: string }>>(
-      "/auth/login",
+      // Meta Phase 3A: website login issues a website-context token
+      // (required for website-only features such as Meta management).
+      "/auth/web/login",
       { email, password }
     );
     const { user: u, token: t } = res.data;

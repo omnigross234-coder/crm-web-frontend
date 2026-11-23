@@ -2,7 +2,10 @@
 import { useState, FormEvent, useEffect } from "react";
 import { useAuth } from "@/lib/auth";
 import { useRouter } from "next/navigation";
-import BrandLogo from "@/components/BrandLogo";
+import Link from "next/link";
+import AppFooter from "@/components/AppFooter";
+import AuthHeader from "@/components/AuthHeader";
+import PasswordInput from "@/components/PasswordInput";
 
 export default function LoginPage() {
   const { login, user, loading } = useAuth();
@@ -30,62 +33,80 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50">
-      <div className="absolute left-6 top-5">
-        <BrandLogo />
-      </div>
-      <div className="w-full max-w-sm">
-        <div className="text-center mb-8">
-          <h1 className="text-3xl font-bold text-blue-700">Omnigross CRM</h1>
-          <p className="text-gray-500 mt-1 text-sm">Sign in to your account</p>
-        </div>
+    <div className="min-h-screen flex flex-col bg-background">
+      <AuthHeader />
+      <div className="flex-1 flex items-center justify-center px-4 py-12">
+        <div className="w-full max-w-sm">
+          <div className="text-center mb-8">
+            <h1 className="text-2xl font-bold text-foreground tracking-tight">Welcome back</h1>
+            <p className="text-foreground/60 mt-1.5 text-sm">Sign in to your account</p>
+          </div>
 
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-8">
-          <form onSubmit={handleSubmit} className="space-y-5">
-            {error && (
-              <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg px-4 py-3">
-                {error}
+          <div className="bg-card rounded-2xl shadow-sm border border-border/60 p-8">
+            <form onSubmit={handleSubmit} className="space-y-5">
+              {error && (
+                <div role="alert" className="bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg px-4 py-3">
+                  {error}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-sm font-medium text-foreground/80 mb-1.5">
+                  Email
+                </label>
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                  autoComplete="email"
+                  className="w-full px-4 py-2.5 bg-input border border-border/60 rounded-lg text-sm text-foreground placeholder:text-foreground/35 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
+                  placeholder="admin@crm.com"
+                />
               </div>
-            )}
 
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                Email
-              </label>
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                placeholder="admin@crm.com"
-              />
-            </div>
+              <div>
+                <label className="block text-sm font-medium text-foreground/80 mb-1.5">
+                  Password
+                </label>
+                <PasswordInput
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  autoComplete="current-password"
+                  className="px-4 py-2.5 bg-input border border-border/60 rounded-lg text-sm text-foreground placeholder:text-foreground/35 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
+                  placeholder="••••••••"
+                />
+              </div>
 
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                Password
-              </label>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                placeholder="••••••••"
-              />
-            </div>
+              <div className="text-right">
+                <Link
+                  href="/forgot-password"
+                  className="text-xs text-primary hover:brightness-110 font-medium"
+                >
+                  Forgot password?
+                </Link>
+              </div>
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white font-medium py-2.5 rounded-lg text-sm transition-colors"
-            >
-              {submitting ? "Signing in…" : "Sign in"}
-            </button>
-          </form>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full bg-primary hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-primary-foreground font-semibold py-2.5 rounded-lg text-sm transition-all shadow-sm shadow-primary/20"
+              >
+                {submitting ? "Signing in…" : "Sign in"}
+              </button>
+
+              <p className="text-center text-xs text-foreground/45">
+                New here?{" "}
+                <Link href="/signup" className="text-primary hover:brightness-110 font-medium">
+                  Start your free trial
+                </Link>
+              </p>
+            </form>
+          </div>
         </div>
       </div>
+      <AppFooter />
     </div>
   );
 }

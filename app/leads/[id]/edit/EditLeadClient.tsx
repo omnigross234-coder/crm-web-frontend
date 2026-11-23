@@ -45,7 +45,7 @@ export default function EditLeadPage() {
             Loading...
           </div>
         ) : lead ? (
-          <div className="mx-auto max-w-7xl overflow-hidden rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+          <div className="mx-auto max-w-7xl">
             <LeadForm initial={lead} leadId={lead.id} />
           </div>
         ) : (

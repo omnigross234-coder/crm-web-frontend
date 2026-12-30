@@ -35,7 +35,7 @@ const resourceLinks = [
 const legalLinks = [
   { label: "Privacy Policy",     href: "https://www.omnigross.in/privacy-policy" },
   { label: "Terms & Conditions", href: "https://www.omnigross.in/terms" },
-  { label: "Delete Account",     href: "https://www.omnigross.in/account-deletion/" },
+  { label: "Delete Account",     href: "https://www.omnigross.in/delete-account/" },
 ];
 
 const footerGroups = [
